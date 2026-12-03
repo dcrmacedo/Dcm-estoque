@@ -1,11 +1,9 @@
-// Service Worker — DCM Gestão de Estoque
-// Cacheia o "app shell" (HTML/CSS/JS/ícones + libs de terceiros) para permitir
-// abrir o app offline. As chamadas ao Supabase (dados) NUNCA são interceptadas
-// aqui — sempre vão direto pra rede, para os dados nunca ficarem desatualizados
-// ou serem enviados "no vazio" enquanto offline.
-
-const CACHE_VERSION = 'dcm-estoque-v2';
+const CACHE_VERSION = 'dcm-estoque-v3';
 const CACHE_NAME = CACHE_VERSION;
+
+// Tempo máximo esperando a rede ao abrir o app. Passou disso, abre a versão
+// em cache (evita tela branca com sinal fraco, comum em campo/iPhone).
+const NAV_TIMEOUT_MS = 4000;
 
 // Domínios que NUNCA devem ser interceptados (dados ao vivo)
 const BYPASS_HOSTS = ['supabase.co', 'supabase.in'];
@@ -33,8 +31,15 @@ const CDN_ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      const same = APP_SHELL.map((url) => fetch(url).then((r) => r.ok && cache.put(url, r)).catch(() => {}));
-      const cdn  = CDN_ASSETS.map((url) => fetch(url, { mode: 'no-cors' }).then((r) => cache.put(url, r)).catch(() => {}));
+      // cache:'reload' ignora o cache HTTP do navegador e guarda a versão atual
+      const same = APP_SHELL.map((url) =>
+        fetch(url, { cache: 'reload' })
+          .then((r) => (r.ok && !r.redirected) ? cache.put(url, r) : null)
+          .catch(() => {})
+      );
+      const cdn = CDN_ASSETS.map((url) =>
+        fetch(url, { mode: 'no-cors' }).then((r) => cache.put(url, r)).catch(() => {})
+      );
       return Promise.all([...same, ...cdn]);
     }).then(() => self.skipWaiting())
   );
@@ -48,6 +53,37 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Página principal: rede primeiro, mas com tempo limite. Se a rede demorar ou
+// falhar, abre a versão em cache (com fallback para ./index.html).
+async function responderNavegacao(req) {
+  const cache = await caches.open(CACHE_NAME);
+
+  const rede = fetch(req).then((res) => {
+    if (res && res.status === 200) cache.put(req, res.clone()).catch(() => {});
+    return res;
+  });
+
+  let timer;
+  const limite = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('timeout')), NAV_TIMEOUT_MS);
+  });
+  limite.catch(() => {}); // evita "unhandled rejection" quando a rede vence
+
+  try {
+    const res = await Promise.race([rede, limite]);
+    clearTimeout(timer);
+    return res;
+  } catch (e) {
+    clearTimeout(timer);
+    const emCache =
+      (await cache.match(req, { ignoreSearch: true })) ||
+      (await cache.match('./index.html')) ||
+      (await cache.match('./'));
+    if (emCache) return emCache;
+    return rede; // sem nada em cache: espera a rede mesmo
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
 
@@ -60,28 +96,13 @@ self.addEventListener('fetch', (event) => {
   // Nunca interceptar chamadas de dados (Supabase)
   if (BYPASS_HOSTS.some((h) => url.hostname.endsWith(h))) return;
 
-  // A página principal (HTML) usa "network-first": tenta buscar a versão mais
-  // nova primeiro e só cai no cache se estiver offline. Antes usava
-  // stale-while-revalidate pra tudo, o que fazia uma atualização só aparecer
-  // no SEGUNDO recarregamento (o 1º ainda mostrava a versão antiga em cache
-  // enquanto atualizava por trás) — confundia bastante durante os testes.
   const isNavegacao = req.mode === 'navigate' || req.destination === 'document';
   if (isNavegacao) {
-    event.respondWith(
-      fetch(req).then((res) => {
-        if (res && res.status === 200) {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
-        }
-        return res;
-      }).catch(() => caches.match(req))
-    );
+    event.respondWith(responderNavegacao(req));
     return;
   }
 
-  // Demais recursos (libs de terceiros, ícones, manifest): continuam com
-  // stale-while-revalidate — aqui a velocidade importa mais que a atualização
-  // instantânea, e eles mudam raramente.
+  // Demais recursos (libs de terceiros, ícones, manifest): stale-while-revalidate
   event.respondWith(
     caches.match(req).then((cached) => {
       const network = fetch(req).then((res) => {
