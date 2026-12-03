@@ -134,7 +134,7 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:var(--bg);color:var(-
 .ac-wrap{position:relative;flex:1}
 .ac-input{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:7px 10px;color:var(--text);font-family:inherit;font-size:0.875rem;outline:none}
 .ac-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(59,130,246,0.1)}
-.ac-dropdown{position:absolute;top:calc(100% + 2px);left:0;right:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow-md);z-index:300;max-height:220px;overflow-y:auto;display:none}
+.ac-dropdown{position:absolute;top:calc(100% + 2px);left:0;right:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow-md);z-index:300;max-height:220px;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;display:none}
 .ac-dropdown.open{display:block}
 .ac-item{padding:8px 12px;cursor:pointer;font-size:0.875rem;display:flex;justify-content:space-between;align-items:center;gap:8px}
 .ac-item:hover,.ac-item.active{background:var(--accent-soft)}
@@ -210,6 +210,7 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:var(--bg);color:var(-
 .kit-item-row:last-child{border-bottom:none}
 .reorder-dragging{opacity:0.88;box-shadow:0 6px 16px rgba(0,0,0,0.18);border-radius:var(--radius);background:var(--surface)}
 .reorder-handle:active{cursor:grabbing}
+.reorder-handle{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;touch-action:none}
 .kit-item-nome{color:var(--text);font-weight:500;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:8px}
 .kit-item-qtd{color:var(--text-2);font-family:'DM Mono',monospace;font-size:0.78rem;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;padding:2px 8px;white-space:nowrap;flex-shrink:0}
 .kit-card-footer{display:flex;gap:8px;padding:12px 18px;border-top:1px solid var(--border-soft)}
@@ -2032,6 +2033,9 @@ async function doLogin() {
 
 // Logout
 async function doLogout() {
+    _rascunhoSalvarTodos();
+    _rascunhoPronto = false;
+    Object.keys(_RASCUNHO_CFG).forEach(_rascunhoLimparFormulario);
     await sb.auth.signOut();
     state.currentUser = null;
     sessionStorage.removeItem('supabase_session');
@@ -2558,7 +2562,11 @@ let _materialPendenteAtual = null;
 
 function buildSelectProdutos(selectedId, qtd, idx, ctx) {
     const prod = selectedId ? state.produtos.find(p => p.id === selectedId) : null;
-    const nomeInicial = prod ? prod.nome + ' (Saldo: ' + (prod.saldo_atual || 0) + ')' : '';
+    // Mantém o sufixo de variante já escolhido (ex: "(Neutro)", "(Fase Linha)"): este
+    // render roda a cada "+ Produto"/editar kit, e usar só prod.nome apagava a variante da tela.
+    const itemAtual = prod && _ordemItens[ctx] ? _ordemItens[ctx].find(i => i.idx === idx) : null;
+    const nomeBase = prod ? (itemAtual ? nomeExibicaoItem(itemAtual, prod) : prod.nome) : '';
+    const nomeInicial = prod ? nomeBase + ' (Saldo: ' + (prod.saldo_atual || 0) + ')' : '';
     const acId = 'ac_' + ctx + '_' + idx;
     const ddId = 'dd_' + ctx + '_' + idx;
     return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:4px" id="itemOrdem_' + ctx + '_' + idx + '">' +
@@ -2626,6 +2634,7 @@ function acFiltrarSimples(inp, hiddenId, manterSelecao) {
         }).join('');
     }
     dd.classList.add('open');
+    _acReposicionar(dd);
     // Só limpa o produto já selecionado quando o usuário está de fato digitando uma
     // nova busca (evento "input"); reabrir o dropdown ao focar (ex: clicar de novo
     // no campo) não pode apagar a seleção que já estava feita.
@@ -2703,6 +2712,7 @@ function acRenderDropdown(dd, lista, inp) {
         }).join('');
     }
     dd.classList.add('open');
+    _acReposicionar(dd);
 }
 
 function acSelecionar(prodId, inpId) {
@@ -2719,7 +2729,13 @@ function acSelecionar(prodId, inpId) {
     var idx = parseFloat(inp.dataset.idx);
     var ctx = inp.dataset.ctx;
     var item = _ordemItens[ctx].find(function(i) { return i.idx === idx; });
-    if (item) item.produto_id = prodId;
+    if (item) {
+        // produto diferente: descarta a variante do anterior (ex: "(Fase Linha)" do cabo preto
+        // não pode ir junto para o cabo azul); o mesmo produto reselecionado mantém a sua
+        if (item.produto_id !== prodId) item.nome = prod.nome;
+        item.produto_id = prodId;
+        inp.value = nomeExibicaoItem(item, prod) + ' (Saldo: ' + saldoLiquido + ')';
+    }
     // Se o produto tiver variantes cadastradas (ex: Cabo -> Linha/Carga),
     // mostra o painel de escolha — igual já acontecia na tela de Kits.
     if (typeof _kitVerificarVariante === 'function') _kitVerificarVariante(prodId, inpId);
@@ -2741,17 +2757,29 @@ function _acReposicionar(dd) {
     if (!inp) return;
     var rect = inp.getBoundingClientRect();
     var maxH = 220;
-    var espacoAbaixo = window.innerHeight - rect.bottom;
-    var abrirParaCima = espacoAbaixo < (maxH + 8) && rect.top > espacoAbaixo;
+    // Área realmente visível. No iPhone, com o teclado aberto, window.innerHeight
+    // NÃO diminui (só o visualViewport diminui). Usar innerHeight fazia a lista
+    // abrir para baixo, escondida atrás do teclado — e o produto não dava para
+    // escolher, parecendo que o sistema travou.
+    var vv = window.visualViewport;
+    var visTopo = vv ? vv.offsetTop : 0;
+    var visBase = vv ? (vv.offsetTop + vv.height) : window.innerHeight;
+    var espacoAbaixo = visBase - rect.bottom - 8;
+    var espacoAcima = rect.top - visTopo - 8;
+    var abrirParaCima = espacoAbaixo < (maxH + 8) && espacoAcima > espacoAbaixo;
+    var espaco = Math.max(90, Math.min(maxH, abrirParaCima ? espacoAcima : espacoAbaixo));
     dd.style.position = 'fixed';
     dd.style.left = rect.left + 'px';
     dd.style.width = rect.width + 'px';
     dd.style.right = 'auto';
+    dd.style.bottom = 'auto';
+    dd.style.maxHeight = espaco + 'px';
     if (abrirParaCima) {
-        dd.style.top = 'auto';
-        dd.style.bottom = (window.innerHeight - rect.top + 2) + 'px';
+        // mede a altura real da lista para encostá-la no campo, por cima
+        dd.style.top = (rect.bottom + 2) + 'px';
+        var h = Math.min(dd.offsetHeight, espaco);
+        dd.style.top = Math.max(visTopo + 4, rect.top - h - 2) + 'px';
     } else {
-        dd.style.bottom = 'auto';
         dd.style.top = (rect.bottom + 2) + 'px';
     }
 }
@@ -2772,6 +2800,14 @@ function _acReposicionar(dd) {
     window.addEventListener('resize', function() {
         document.querySelectorAll('.ac-dropdown.open').forEach(_acReposicionar);
     });
+    // iPhone: o teclado abrindo/fechando e o "pan" da página mudam só o visualViewport
+    if (window.visualViewport) {
+        var _acReposTudo = function() {
+            document.querySelectorAll('.ac-dropdown.open').forEach(_acReposicionar);
+        };
+        window.visualViewport.addEventListener('resize', _acReposTudo);
+        window.visualViewport.addEventListener('scroll', _acReposTudo);
+    }
 })();
 
 // Gera um idx único para cada linha de material da OS/Kit. Antes usava
@@ -2951,6 +2987,203 @@ function editarKitConfirmado(ctx, ki) {
 }
 
 
+
+// ============================================
+// RASCUNHO DA ORDEM DE SERVIÇO (proteção no iPhone)
+// ============================================
+// No iPhone o sistema descarta a página quando o app vai para segundo plano
+// (abrir a câmera, WhatsApp, Maps, bloquear a tela...). A lista de materiais e
+// os kits da OS só existiam em memória e se perdiam nesse momento. Aqui a OS em
+// andamento (materiais, kits e campos) é guardada no aparelho (localStorage,
+// uma cópia por usuário) e recuperada ao reabrir o app.
+const _RASCUNHO_PREFIXO = 'dcm_rascunho_os_v1';
+const _RASCUNHO_VALIDADE_MS = 7 * 24 * 60 * 60 * 1000;
+const _RASCUNHO_CFG = {
+    modal: {
+        campos: ['modalOrdemPrioridade','modalOrdemData','modalOrdemDescricao','modalOrdemEquipe','modalOrdemLocalizacaoUrl','modalOrdemTipo','modalOrdemResidencia','modalOrdemTipoTelha','modalOrdemTipoEstrutura','modalOrdemCondicaoTelhado','modalOrdemObsTecnica'],
+        texto: ['modalOrdemDescricao','modalOrdemLocalizacaoUrl','modalOrdemObsTecnica'],
+        equipe: 'modalOrdemEquipe',
+        aberto: function() { var m = document.getElementById('modalOrdem'); return !!m && !m.classList.contains('hidden'); }
+    },
+    page: {
+        campos: ['ordemPrioridade','ordemData','ordemDescricao','ordemEquipe','ordemLocalizacaoUrl','ordemTipo','pageOrdemResidencia','pageOrdemTipoTelha','pageOrdemTipoEstrutura','pageOrdemCondicaoTelhado','pageOrdemObsTecnica'],
+        texto: ['ordemDescricao','ordemLocalizacaoUrl','pageOrdemObsTecnica'],
+        equipe: 'ordemEquipe',
+        aberto: function() { var p = document.getElementById('page-minhaOrdem'); return !!p && p.classList.contains('active'); }
+    }
+};
+// Só passa a gravar depois de tentar restaurar — senão um "app em segundo plano"
+// durante o carregamento gravaria um formulário vazio por cima do rascunho.
+let _rascunhoPronto = false;
+const _rascunhoTimers = {};
+
+function _rascunhoChave(ctx) {
+    return _RASCUNHO_PREFIXO + ':' + (state.currentUser ? state.currentUser.id : '') + ':' + ctx;
+}
+
+// Há algo digitado/escolhido de verdade? (data e prioridade padrão não contam)
+function _rascunhoTemDados(ctx) {
+    var cfg = _RASCUNHO_CFG[ctx];
+    if (_ordemItens[ctx].some(function(i) { return i.produto_id; })) return true;
+    if (_kitsConfirmados[ctx].length > 0) return true;
+    return cfg.texto.some(function(id) {
+        var el = document.getElementById(id);
+        return !!el && (el.value || '').trim() !== '';
+    });
+}
+
+function _rascunhoSalvar(ctx) {
+    if (!_rascunhoPronto || !state.currentUser) return;
+    try {
+        var chave = _rascunhoChave(ctx);
+        if (!_rascunhoTemDados(ctx)) { localStorage.removeItem(chave); return; }
+        var cfg = _RASCUNHO_CFG[ctx];
+        var campos = {};
+        cfg.campos.forEach(function(id) {
+            var el = document.getElementById(id);
+            if (el) campos[id] = el.value;
+        });
+        var dados = {
+            t: Date.now(),
+            aberto: cfg.aberto(),
+            campos: campos,
+            itens: _ordemItens[ctx],
+            kits: _kitsConfirmados[ctx],
+            kitEdit: _kitEditIndex[ctx]
+        };
+        // o objeto "produto" completo é refeito a partir de state.produtos ao restaurar
+        localStorage.setItem(chave, JSON.stringify(dados, function(k, v) { return k === 'produto' ? undefined : v; }));
+    } catch (e) { /* armazenamento cheio/indisponível: segue sem rascunho */ }
+}
+
+function _rascunhoSalvarTodos() {
+    Object.keys(_RASCUNHO_CFG).forEach(_rascunhoSalvar);
+}
+
+function _rascunhoAgendar(ctx) {
+    if (!_rascunhoPronto) return;
+    clearTimeout(_rascunhoTimers[ctx]);
+    _rascunhoTimers[ctx] = setTimeout(function() { _rascunhoSalvar(ctx); }, 500);
+}
+
+// Zera memória + tela do formulário (não mexe no armazenamento)
+function _rascunhoLimparFormulario(ctx) {
+    var cfg = _RASCUNHO_CFG[ctx];
+    _ordemItens[ctx] = [];
+    _kitsConfirmados[ctx] = [];
+    _kitEditIndex[ctx] = null;
+    cfg.campos.forEach(function(id) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        if (el.tagName === 'SELECT') {
+            if (/Prioridade$/.test(id)) { el.value = 'media'; return; }
+            el.value = '';
+            if (el.selectedIndex < 0) el.selectedIndex = 0;
+        } else {
+            el.value = '';
+        }
+    });
+    renderLinhasOrdem(ctx);
+    renderKitsConfirmados(ctx);
+}
+
+// Descarta de vez: formulário + rascunho guardado
+function _rascunhoDescartar(ctx) {
+    clearTimeout(_rascunhoTimers[ctx]);
+    _rascunhoLimparFormulario(ctx);
+    try { if (state.currentUser) localStorage.removeItem(_rascunhoChave(ctx)); } catch (e) {}
+}
+
+function _rascunhoLerValido(ctx) {
+    try {
+        var chave = _rascunhoChave(ctx);
+        var raw = localStorage.getItem(chave);
+        if (!raw) return null;
+        var d = JSON.parse(raw);
+        if (!d || (Date.now() - (d.t || 0)) > _RASCUNHO_VALIDADE_MS) { localStorage.removeItem(chave); return null; }
+        return d;
+    } catch (e) { return null; }
+}
+
+function _rascunhoAplicar(ctx, d) {
+    var cfg = _RASCUNHO_CFG[ctx];
+    if (_rascunhoTemDados(ctx)) return false; // já há trabalho em memória: não sobrescreve
+    // a lista de equipes precisa existir antes de recolocar a equipe escolhida
+    populateEquipeSelect(cfg.equipe);
+    var campos = d.campos || {};
+    cfg.campos.forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el && Object.prototype.hasOwnProperty.call(campos, id)) el.value = campos[id];
+    });
+    _kitsConfirmados[ctx] = (d.kits || []).map(function(k) {
+        return Object.assign({}, k, {
+            itens: (k.itens || []).map(function(i) {
+                return Object.assign({}, i, { produto: state.produtos.find(function(p) { return p.id === i.produto_id; }) });
+            })
+        });
+    });
+    _ordemItens[ctx] = (d.itens || []).map(function(i) {
+        return Object.assign({}, i, { idx: _novoIdxItem() });
+    });
+    _kitEditIndex[ctx] = (d.kitEdit === null || d.kitEdit === undefined) ? null : d.kitEdit;
+    renderLinhasOrdem(ctx);
+    renderKitsConfirmados(ctx);
+    return true;
+}
+
+// Chamada no fim do initApp (produtos e equipes já carregados)
+function _rascunhoRestaurarTodos() {
+    var recuperou = false;
+    try {
+        var dPage = _rascunhoLerValido('page');
+        if (dPage) {
+            if (dPage.aberto && document.getElementById('page-minhaOrdem')) showPage('minhaOrdem');
+            if (_rascunhoAplicar('page', dPage)) recuperou = true;
+        }
+        var dModal = _rascunhoLerValido('modal');
+        if (dModal) {
+            if (dModal.aberto) openModal('modalOrdem');
+            if (_rascunhoAplicar('modal', dModal)) recuperou = true;
+        }
+    } catch (e) { console.warn('Rascunho: falha ao restaurar', e); }
+    _rascunhoPronto = true;
+    if (recuperou) showToast('Rascunho da OS recuperado.', 'info');
+}
+
+// Toque no fundo escurecido de um formulário com dados digitados: ignora
+// (só em telas de toque; no computador o clique fora continua fechando).
+function _bloquearFechamentoPorToque(ov) {
+    if (!window.matchMedia || !window.matchMedia('(pointer: coarse)').matches) return false;
+    var sujo = ov.dataset.sujo === '1' || (ov.id === 'modalOrdem' && _rascunhoTemDados('modal'));
+    if (!sujo) return false;
+    showToast('Toque no × ou em Cancelar para fechar — assim você não perde o que preencheu.', 'info');
+    return true;
+}
+
+(function() {
+    // marca como "mexido" qualquer modal em que o usuário digitou/escolheu algo
+    ['input', 'change'].forEach(function(ev) {
+        document.addEventListener(ev, function(e) {
+            var t = e.target;
+            var ov = t && t.closest ? t.closest('.modal-overlay') : null;
+            if (ov) ov.dataset.sujo = '1';
+        }, true);
+    });
+    // salva (com atraso curto) a cada interação no formulário da OS
+    ['input', 'change', 'click', 'mousedown', 'pointerup'].forEach(function(ev) {
+        document.addEventListener(ev, function(e) {
+            var t = e.target;
+            if (!t || !t.closest) return;
+            if (t.closest('#modalOrdem')) _rascunhoAgendar('modal');
+            else if (t.closest('#page-minhaOrdem')) _rascunhoAgendar('page');
+        }, true);
+    });
+    // e SEMPRE na hora em que o app vai para segundo plano / é descartado
+    document.addEventListener('visibilitychange', function() {
+        if (document.visibilityState === 'hidden') _rascunhoSalvarTodos();
+    });
+    window.addEventListener('pagehide', _rascunhoSalvarTodos);
+})();
 
 async function gerarNumeroOS() {
     // Busca o maior número de OS já existente no banco para gerar o próximo
@@ -3325,6 +3558,7 @@ async function criarOrdem() {
         document.getElementById('ordemData').value = '';
         document.getElementById('ordemPrioridade').value = 'media';
 
+        _rascunhoDescartar('page');
         showToast('Ordem enviada com sucesso!', 'success');
         updateBadges();
         if (document.getElementById('page-minhasOrdens').classList.contains('active')) renderMinhasOrdens();
@@ -4317,6 +4551,9 @@ function initApp() {
     
     if (user.perfil === 'admin') showPage('dashboard');
     else showPage('minhasOrdens');
+
+    // Recupera a OS que estava sendo preenchida (se o iPhone descartou a página)
+    _rascunhoRestaurarTodos();
 }
 
 const pageTitles = {
@@ -4403,6 +4640,7 @@ function updateBadges() {
 }
 
 function openModal(id) {
+    { const _ovSujo = document.getElementById(id); if (_ovSujo) delete _ovSujo.dataset.sujo; }
     if (id === 'modalProduto') {
         populateFornecedorSelect('prodFornecedor');
         document.getElementById('btnSalvarProduto').onclick = salvarProduto;
@@ -4464,10 +4702,20 @@ function openModal(id) {
     modalEl.classList.remove('hidden');
 }
 
-function closeModal(id) {
+function closeModal(id, forcar) {
     // Stop scanner if closing the scanner modal
     if (id === 'modalQRScanner') { fecharScanner(); return; }
+    // Nova OS: com material/kit/descrição já preenchidos, não descarta sem confirmar.
+    // E ao fechar, zera TAMBÉM o estado em memória (antes os campos eram limpos
+    // mas a lista de materiais continuava na memória, deixando a tela e os dados
+    // fora de sincronia).
+    if (id === 'modalOrdem') {
+        if (!forcar && _rascunhoTemDados('modal') &&
+            !confirm('Descartar esta Ordem de Serviço em andamento?\n\nTudo o que foi preenchido será perdido.')) return;
+        _rascunhoDescartar('modal');
+    }
     const mEl = document.getElementById(id); if (!mEl) return; mEl.classList.add('hidden');
+    delete mEl.dataset.sujo;
     const m = document.getElementById(id);
     if (m) {
         m.querySelectorAll('input').forEach(el => {
@@ -4515,6 +4763,7 @@ function populateProdutoSelect(sid) {
 function populateEquipeSelect(sid) {
     const s = document.getElementById(sid);
     if (!s) return;
+    const _equipeAtual = s.value;
     s.innerHTML = '<option value="">Sem equipe</option>';
     state.equipes.forEach(e => {
         const o = document.createElement('option');
@@ -4522,6 +4771,8 @@ function populateEquipeSelect(sid) {
         o.textContent = e.nome;
         s.appendChild(o);
     });
+    // mantém a equipe já escolhida (ex.: rascunho recuperado) ao repopular a lista
+    if (_equipeAtual && Array.from(s.options).some(o => o.value === _equipeAtual)) s.value = _equipeAtual;
 }
 
 // ============================================
@@ -9441,7 +9692,11 @@ document.addEventListener('DOMContentLoaded', async function() {
         // então continua sendo o item clicado (e não o overlay), corrigindo isso.
         document.querySelectorAll('.modal-overlay').forEach(ov => {
             ov.addEventListener('mousedown', function(e) {
-                if (e.target === ov) closeModal(ov.id);
+                if (e.target !== ov) return;
+                // No celular, um toque perdido no fundo escurecido (ex.: quando o
+                // teclado fecha) não pode fechar o formulário e apagar o que foi digitado.
+                if (_bloquearFechamentoPorToque(ov)) return;
+                closeModal(ov.id);
             });
         });
         
@@ -9592,13 +9847,19 @@ function habilitarReordenacao(containerEl, rowSelector, onReorder) {
             }
         }
     }
-    function onPointerUp() {
+    // Também é usada no "pointercancel": o iOS cancela o gesto quando assume o
+    // toque (ex.: para rolar a página). Sem tratar isso a linha ficava presa em
+    // "arrastando", os listeners ficavam pendurados e a ordem não sincronizava
+    // com o estado em memória — a lista "voltava" à ordem antiga no próximo render.
+    function onPointerUp(e) {
         if (!draggingRow) return;
         draggingRow.classList.remove('reorder-dragging');
         draggingRow.style.zIndex = '';
         draggingRow = null;
         document.removeEventListener('pointermove', onPointerMove);
         document.removeEventListener('pointerup', onPointerUp);
+        document.removeEventListener('pointercancel', onPointerUp);
+        try { if (e && e.pointerId !== undefined) containerEl.releasePointerCapture(e.pointerId); } catch (err) {}
         dispararReorder();
     }
     containerEl.addEventListener('pointerdown', function(e) {
@@ -9610,8 +9871,12 @@ function habilitarReordenacao(containerEl, rowSelector, onReorder) {
         draggingRow = row;
         row.style.zIndex = '30';
         row.classList.add('reorder-dragging');
+        // Captura o ponteiro no container (que não sai do DOM durante o arraste)
+        // para o iOS continuar entregando os eventos mesmo com a linha sendo movida.
+        try { containerEl.setPointerCapture(e.pointerId); } catch (err) {}
         document.addEventListener('pointermove', onPointerMove);
         document.addEventListener('pointerup', onPointerUp);
+        document.addEventListener('pointercancel', onPointerUp);
     });
     // Setas (subir/descer) — clique preciso, também funciona por toque
     containerEl.addEventListener('click', function(e) {
@@ -9821,7 +10086,10 @@ function _kitTipoAtualPorInput(inpId) {
         const ctx = m[1];
         const tipoId = ctx === 'modal' ? 'modalOrdemTipo' : ctx === 'edit' ? 'editOrdemTipo' : 'ordemTipo';
         const sel = document.getElementById(tipoId);
-        return sel ? sel.value : null;
+        // "Padrão de Entrada (Poste Auxiliar)" (padrao_entrada_auxiliar) é um Padrão de
+        // Entrada também: as variantes do cabo (Linha/Carga/Neutro/Terra) valem nele igual.
+        if (!sel) return null;
+        return /^padrao_entrada/.test(sel.value) ? 'padrao_entrada' : sel.value;
     }
     // Linha de sub-kit no cadastro de Kit (Novo Kit / Editar Kit): o "tipo"
     // vem do nome do sub-kit (select "Inversor" / "Padrão de Entrada" /
