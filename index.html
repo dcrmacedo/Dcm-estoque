@@ -2058,6 +2058,14 @@ async function salvarNovaSenha() {
     history.replaceState(null, '', window.location.pathname);
 }
 
+// Link de recuperação inválido/expirado volta com erro no fragmento da URL
+if (window.location.hash.includes('error_code=otp_expired') || window.location.hash.includes('error=access_denied')) {
+    document.addEventListener('DOMContentLoaded', () => {
+        document.getElementById('loginError').textContent = 'O link de recuperação expirou ou já foi usado. Digite seu e-mail e clique em "Esqueci a senha" para receber um novo.';
+    });
+    history.replaceState(null, '', window.location.pathname);
+}
+
 // Ao voltar do link do e-mail, o Supabase dispara PASSWORD_RECOVERY
 sb.auth.onAuthStateChange((event) => {
     if (event === 'PASSWORD_RECOVERY' && window.location.hash.includes('type=recovery')) {
