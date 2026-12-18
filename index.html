@@ -2060,7 +2060,7 @@ async function salvarNovaSenha() {
 
 // Ao voltar do link do e-mail, o Supabase dispara PASSWORD_RECOVERY
 sb.auth.onAuthStateChange((event) => {
-    if (event === 'PASSWORD_RECOVERY') {
+    if (event === 'PASSWORD_RECOVERY' && window.location.hash.includes('type=recovery')) {
         document.getElementById('app').classList.add('hidden');
         document.getElementById('loginScreen').classList.remove('hidden');
         document.getElementById('resetSenhaBox').classList.remove('hidden');
