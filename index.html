@@ -502,7 +502,12 @@ body.kb-drag-active{user-select:none;-webkit-user-select:none;cursor:grabbing}
     <div class="form-group"><label>Senha</label><input type="password" id="loginPassword" placeholder="••••••••" value="" onkeydown="if(event.key==='Enter')doLogin()"/></div>
     
     <button class="btn-primary full" id="loginBtn" onclick="doLogin()">Entrar</button>
+    <p style="text-align:center;margin-top:14px"><a href="#" onclick="esqueciSenha(event)" style="color:#93C5FD;font-size:0.9rem;text-decoration:none">Esqueci a senha</a></p>
     <p id="loginError" class="login-error"></p>
+    <div id="resetSenhaBox" class="hidden">
+      <div class="form-group"><label>Nova senha</label><input type="password" id="novaSenha" placeholder="Mínimo de 6 caracteres"/></div>
+      <button class="btn-primary full" id="resetSenhaBtn" onclick="salvarNovaSenha()">Salvar nova senha</button>
+    </div>
   </div>
   <div class="login-bg-controls">
     <button type="button" id="loginBgRemoveBtn" class="hidden" title="Remover imagem de fundo" onclick="removerFundoLogin()"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></button>
@@ -2030,6 +2035,38 @@ async function doLogin() {
         btn.innerHTML = 'Entrar';
     }
 }
+
+// Recuperação de senha por e-mail (Supabase Auth)
+async function esqueciSenha(event) {
+    event.preventDefault();
+    const email = document.getElementById('loginEmail').value.trim();
+    const errEl = document.getElementById('loginError');
+    if (!email) { errEl.textContent = 'Digite seu e-mail acima e clique em "Esqueci a senha".'; document.getElementById('loginEmail').focus(); return; }
+    errEl.textContent = 'Enviando e-mail de recuperação...';
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin + window.location.pathname });
+    errEl.textContent = error ? 'Não foi possível enviar agora. Tente novamente em alguns minutos.' : 'Se o e-mail estiver cadastrado, enviamos um link para redefinir a senha. Confira sua caixa de entrada e o spam.';
+}
+
+async function salvarNovaSenha() {
+    const nova = document.getElementById('novaSenha').value;
+    const errEl = document.getElementById('loginError');
+    if (nova.length < 6) { errEl.textContent = 'A senha deve ter no mínimo 6 caracteres.'; return; }
+    const { error } = await sb.auth.updateUser({ password: nova });
+    if (error) { errEl.textContent = 'Não foi possível salvar. Peça um novo link em "Esqueci a senha".'; return; }
+    document.getElementById('resetSenhaBox').classList.add('hidden');
+    errEl.textContent = 'Senha alterada. Entre com a nova senha.';
+    history.replaceState(null, '', window.location.pathname);
+}
+
+// Ao voltar do link do e-mail, o Supabase dispara PASSWORD_RECOVERY
+sb.auth.onAuthStateChange((event) => {
+    if (event === 'PASSWORD_RECOVERY') {
+        document.getElementById('app').classList.add('hidden');
+        document.getElementById('loginScreen').classList.remove('hidden');
+        document.getElementById('resetSenhaBox').classList.remove('hidden');
+        document.getElementById('loginError').textContent = 'Defina sua nova senha abaixo.';
+    }
+});
 
 // Logout
 async function doLogout() {
